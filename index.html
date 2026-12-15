@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DeregWatch — Bittensor subnet deregistration-risk monitor</title>
+<meta name="description" content="Live deregistration-risk ranking for every Bittensor subnet, read directly from Subtensor mainnet storage. No API keys, no backend.">
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ccircle cx='50' cy='50' r='42' fill='none' stroke='%23f5b544' stroke-width='10'/%3E%3Ccircle cx='50' cy='50' r='12' fill='%23f5b544'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="logo" viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="42" fill="none" stroke="currentColor" stroke-width="9"/><circle cx="50" cy="50" r="12" fill="currentColor"/></svg>
+    <div>
+      <h1>DeregWatch</h1>
+      <p>Bittensor subnet deregistration-risk &amp; health monitor</p>
+    </div>
+  </div>
+  <div class="freshness" id="freshness" aria-live="polite">
+    <span class="dot dot-loading" id="statusDot"></span>
+    <span id="statusText">Connecting to Subtensor mainnet…</span>
+    <button id="refreshBtn" type="button">Refresh now</button>
+  </div>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<main>
+  <section class="stats" id="stats" aria-label="Network overview">
+    <div class="stat"><span class="stat-label">Subnets</span><strong id="statSubnets">—</strong><small id="statSlots">reading chain…</small></div>
+    <div class="stat"><span class="stat-label">Block height</span><strong id="statBlock">—</strong><small id="statBlockAge">—</small></div>
+    <div class="stat"><span class="stat-label">TAO price</span><strong id="statTaoUsd">—</strong><small>CoinGecko, best-effort</small></div>
+    <div class="stat"><span class="stat-label">Median EMA price</span><strong id="statMedian">—</strong><small>τ per alpha, non-root</small></div>
+    <div class="stat"><span class="stat-label">In risk zone</span><strong id="statRiskZone">—</strong><small>High + Critical bands</small></div>
+    <div class="stat"><span class="stat-label">Prune-queue #1</span><strong id="statPruneFirst">—</strong><small id="statPruneNote">lowest EMA, immunity expired</small></div>
+  </section>
+
+  <section class="panel" aria-label="Risk distribution">
+    <div class="panel-head">
+      <h2>Where the risk sits</h2>
+      <p>Risk-score distribution (left) and the ten lowest EMA prices among immunity-expired subnets — the head of the prune queue (right).</p>
+    </div>
+    <div class="charts">
+      <figure>
+        <div id="histogram" class="chart">—</div>
+        <figcaption>Subnets per risk band</figcaption>
+      </figure>
+      <figure>
+        <div id="pruneChart" class="chart">—</div>
+        <figcaption>Prune queue head: EMA price (τ/alpha), lowest first</figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="panel" aria-label="Subnet risk board">
+    <div class="panel-head">
+      <h2>Risk board</h2>
+      <p>Every subnet, ranked by deregistration risk. Click a row for the full picture and what would need to change. Click a column header to sort.</p>
+    </div>
+    <div class="controls">
+      <input id="search" type="search" placeholder="Search name or netuid…" aria-label="Search subnets">
+      <select id="bandFilter" aria-label="Filter by risk band">
+        <option value="">All bands</option>
+        <option>Critical</option><option>High</option><option>Elevated</option>
+        <option>Watch</option><option>Healthy</option><option>Root</option>
+      </select>
+      <label class="check"><input id="eligibleOnly" type="checkbox"> Immunity expired only</label>
+      <button id="csvBtn" type="button">Export CSV</button>
+      <span id="rowCount" class="row-count"></span>
+    </div>
+    <div class="table-wrap">
+      <table id="board">
+        <thead><tr id="boardHead"></tr></thead>
+        <tbody id="boardBody">
+          <tr><td colspan="11" class="empty">Loading live chain data…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel" id="detailPanel" aria-label="Subnet detail" hidden>
+    <div class="panel-head">
+      <h2 id="detailTitle">Subnet detail</h2>
+      <button id="detailClose" type="button" class="ghost">Close</button>
+    </div>
+    <div id="detailBody"></div>
+  </section>
+
+  <section class="panel methodology" aria-label="Methodology">
+    <h2>Methodology — read this before trusting a number</h2>
+
+    <h3>The on-chain mechanism</h3>
+    <p>
+      Bittensor caps how many subnets can exist at once (the <code>SubnetLimit</code> storage value,
+      read live above). When the network is full and a new subnet registers, the chain prunes the
+      existing subnet with the <strong>lowest EMA (moving-average) alpha price</strong> among those
+      whose <strong>network immunity period</strong> has expired
+      (<code>NetworkImmunityPeriod</code> blocks from <code>NetworkRegisteredAt</code>, both read live).
+      Ties go to the earliest-registered subnet. Pruned alpha holders are paid out in TAO from the
+      subnet's reserve. If slots are still open, <em>no</em> subnet is pruned until they fill — the
+      prune queue here is then a forward-looking ranking, not an imminent event.
+    </p>
+
+    <h3>The risk score is a heuristic, not an official metric</h3>
+    <p>
+      EMA price + immunity eligibility are the ground-truth signals. The 0–100 score blends them with
+      context that correlates with a subnet's ability to defend its price. Percentiles are taken across
+      all non-root subnets in the same snapshot, so the score is <em>relative</em>: somebody is always
+      at the bottom. It is not a probability of deregistration.
+    </p>
+    <table class="formula">
+      <thead><tr><th>Component</th><th>Weight</th><th>Definition</th></tr></thead>
+      <tbody>
+        <tr><td>EMA price</td><td>40%</td><td>100 × (1 − percentile of <code>SubnetMovingPrice</code>)</td></tr>
+        <tr><td>Liquidity</td><td>20%</td><td>100 × (1 − percentile of <code>SubnetTAO</code> reserve)</td></tr>
+        <tr><td>Immunity</td><td>20%</td><td>Expired: 100 · still immune: 50 × (1 − remaining ÷ period) · unknown: 50</td></tr>
+        <tr><td>Volume</td><td>10%</td><td>100 × (1 − percentile of <code>SubnetVolume</code>)</td></tr>
+        <tr><td>Neurons</td><td>10%</td><td>100 × (1 − <code>SubnetworkN</code> ÷ <code>MaxAllowedUids</code>)</td></tr>
+      </tbody>
+    </table>
+    <p>Bands: ≥75 Critical · ≥68 High · ≥58 Elevated · ≥45 Watch · &lt;45 Healthy (calibrated so Critical is roughly the worst decile of the live distribution, not half the network — most subnets are immunity-expired and collect the full immunity component). “Risk zone” = High + Critical. Root (SN0) is excluded — it is not a deregistration candidate.</p>
+
+    <h3>Derived values</h3>
+    <ul>
+      <li><strong>Spot price</strong> = <code>SubnetTAO ÷ SubnetAlphaIn</code> (τ per alpha).</li>
+      <li><strong>EMA price</strong> = <code>SubnetMovingPrice ÷ 2³²</code> (fixed-point). This is the price the prune rule compares.</li>
+      <li><strong>Emission-share proxy</strong> = subnet EMA price ÷ sum of all EMA prices. A rough stand-in for relative emission weight — <em>not</em> the official emission figure, which involves further adjustments.</li>
+      <li><strong>Age / immunity countdown</strong> assume ~12s blocks; treat day figures as approximate.</li>
+    </ul>
+
+    <h3>Data source &amp; freshness</h3>
+    <p>
+      Everything except the optional TAO/USD quote is read in your browser, directly from Subtensor
+      mainnet storage via the public RPC endpoint <code>entrypoint-finney.opentensor.ai</code>
+      (<code>state_queryStorageAt</code> batch reads; storage keys built with a hand-rolled twox128).
+      No API keys, no backend, no indexer in between. The header shows the block height and fetch time
+      of the snapshot on screen; the board auto-refreshes every 60 seconds. If the RPC fails, the last
+      good snapshot stays visible and is labelled stale — numbers are never invented to fill a gap.
+      Subnet names come from the on-chain <code>SubnetIdentitiesV3</code> record when present and
+      decodable; otherwise the subnet is shown as <code>SN&lt;netuid&gt;</code>. Names and descriptions
+      are subnet-owner-supplied text — treat them as untrusted claims, not endorsements.
+    </p>
+
+    <h3>Limitations</h3>
+    <ul>
+      <li>One snapshot, no history: DeregWatch cannot show whether a price is recovering or collapsing. Check the trend before acting.</li>
+      <li>Percentile components mean the score moves when <em>other</em> subnets move, even if this one stands still.</li>
+      <li><code>SubnetVolume</code> is a cumulative on-chain counter shown in τ units; it is not 24h volume.</li>
+      <li>Governance can change the subnet limit, immunity period, or the prune rule itself; the values here are whatever the chain currently reports.</li>
+      <li>Nothing here is financial advice.</li>
+    </ul>
+  </section>
+
+  <footer>
+    <p>
+      DeregWatch — open source (MIT), zero dependencies, no build step.
+      Risk logic lives in <code>lib.js</code> with Node tests; reuse it freely.
+      Built for the 2026 Bittensor Global Hackathon, Track 2 (Developer Tools &amp; Infrastructure).
+    </p>
+  </footer>
+</main>
+
+<script src="lib.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
